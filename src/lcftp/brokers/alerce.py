@@ -49,6 +49,10 @@ def datetime_to_mjd(when: datetime) -> float:
     return (when - _MJD_EPOCH) / timedelta(days=1)
 
 
+_TRANSIENT = frozenset({429, 502, 503, 504})
+"""HTTP statuses worth retrying: rate limiting and gateway trouble."""
+
+
 class AlerceClient(Protocol):
     """The subset of ``alerce.core.Alerce`` this plugin uses."""
 
@@ -180,6 +184,8 @@ class AlerceBroker:
         max_pages: int = 50,
         concurrency: int = 4,
         page_delay_s: float = 0.2,
+        retries: int = 4,
+        retry_delay_s: float = 2.0,
     ) -> None:
         if client is None:
             from alerce.core import Alerce  # noqa: PLC0415
@@ -190,6 +196,8 @@ class AlerceBroker:
         self.max_pages = max_pages
         self._semaphore = asyncio.Semaphore(concurrency)
         self._page_delay_s = page_delay_s
+        self.retries = retries
+        self.retry_delay_s = retry_delay_s
 
     @property
     def name(self) -> str:
@@ -257,12 +265,38 @@ class AlerceBroker:
             raise BrokerUnavailableError(msg)
 
     async def _call(self, method: Any, **kwargs: Any) -> Any:
+        """Call the client, retrying rate limits and gateway errors.
+
+        The semaphore is held while backing off, so a rate-limited broker
+        slows all its requests down rather than just the one refused.
+        """
         async with self._semaphore:
-            try:
-                return await asyncio.to_thread(method, **kwargs)
-            except Exception as e:
-                msg = f"ALeRCE request failed: {e}"
-                raise BrokerUnavailableError(msg) from e
+            for attempt in range(self.retries + 1):
+                try:
+                    return await asyncio.to_thread(method, **kwargs)
+                except Exception as e:
+                    code = getattr(e, "code", None)
+                    if code in _TRANSIENT and attempt < self.retries:
+                        delay = self._backoff(e, attempt)
+                        logger.info(
+                            "ALeRCE returned HTTP %s; retrying in %.1f s",
+                            code,
+                            delay,
+                        )
+                        await asyncio.sleep(delay)
+                        continue
+                    msg = f"ALeRCE request failed: {e}"
+                    raise BrokerUnavailableError(msg) from e
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def _backoff(self, error: Exception, attempt: int) -> float:
+        """Seconds to wait: ``Retry-After`` if given, else exponential."""
+        response = getattr(error, "response", None)
+        headers = getattr(response, "headers", None) or {}
+        try:
+            return max(0.0, float(headers["Retry-After"]))
+        except KeyError, TypeError, ValueError:
+            return self.retry_delay_s * 2**attempt
 
     async def _safe_candidate(
         self, obj: Mapping[str, Any], since: datetime, mag_limit: float
@@ -370,4 +404,6 @@ def create_broker(config: Mapping[str, str]) -> AlerceBroker:
         max_pages=int(config.get("max_pages", "50")),
         concurrency=int(config.get("concurrency", "4")),
         page_delay_s=float(config.get("page_delay_s", "0.2")),
+        retries=int(config.get("retries", "4")),
+        retry_delay_s=float(config.get("retry_delay_s", "2")),
     )

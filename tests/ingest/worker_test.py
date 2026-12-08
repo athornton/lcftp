@@ -4,8 +4,13 @@ from datetime import UTC, datetime, timedelta
 from typing import override
 
 from httpx import AsyncClient
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+)
 
+from lcftp.brokers.base import BrokerUnavailableError
 from lcftp.brokers.testing import FakeBroker, make_candidate
 from lcftp.config import Settings
 from lcftp.db.session import create_sessionmaker
@@ -174,3 +179,48 @@ async def test_unexpected_broker_error_is_contained(
     assert report.per_broker == {"good": 1}
     state = await SqlCandidateStore(db_session).get_state("bad")
     assert state.consecutive_failures == 1
+
+
+class HalfwayBroker(FakeBroker):
+    """Yields one candidate, records what the cache holds, then fails."""
+
+    def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
+        super().__init__([], name="halfway")
+        self._sessions = sessions
+        self.visible_midway: list[int] = []
+
+    @override
+    async def poll(
+        self, since: datetime, mag_limit: float
+    ) -> AsyncIterator[Candidate]:
+        yield make_candidate(1, when=NOW)
+        async with self._sessions() as session:
+            found = await SqlCandidateStore(session).query(30)
+            self.visible_midway = [c.dia_object_id for c in found]
+        raise BrokerUnavailableError("rate limited")
+
+
+async def test_candidates_are_committed_as_they_arrive(
+    engine: AsyncEngine, db_session: AsyncSession, settings: Settings
+) -> None:
+    await _observatory(db_session)
+    sessions = create_sessionmaker(engine)
+    broker = HalfwayBroker(sessions)
+    await run_ingest_once([broker], sessions, settings, NOW)
+    assert broker.visible_midway == [1]
+
+
+async def test_candidates_before_a_failure_are_kept(
+    engine: AsyncEngine, db_session: AsyncSession, settings: Settings
+) -> None:
+    await _observatory(db_session)
+    sessions = create_sessionmaker(engine)
+    report = await run_ingest_once(
+        [HalfwayBroker(sessions)], sessions, settings, NOW
+    )
+    assert report.failed == ["halfway"]
+    found = await SqlCandidateStore(db_session).query(30)
+    assert [c.dia_object_id for c in found] == [1]
+    state = await SqlCandidateStore(db_session).get_state("halfway")
+    assert state.consecutive_failures == 1
+    assert state.high_water_mark is None

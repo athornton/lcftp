@@ -49,6 +49,11 @@ configuration) accepts:
 | `poll_interval_s` | 5 | How often to poll stacking progress |
 | `sun_altitude_limit_deg` | -6 | Refuse to slew while the Sun is above this altitude |
 
+The server plans only while the Sun is below the observatory profile's
+`max_sun_altitude_deg` (default -18, astronomical night). To use the
+twilight a Seestar can observe in, set that to match
+`sun_altitude_limit_deg`.
+
 ## Safety behavior
 
 - The driver refuses to slew while the Sun is above

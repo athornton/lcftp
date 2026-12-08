@@ -49,3 +49,6 @@ class ObservingConstraints(ContractModel):
     min_altitude_deg: Annotated[float, Field(ge=0, le=90)] = 30.0
     max_airmass: Annotated[float, Field(ge=1)] = 2.0
     min_moon_separation_deg: Annotated[float, Field(ge=0, le=180)] = 30.0
+    max_sun_altitude_deg: Annotated[float, Field(ge=-90, le=0)] = -18.0
+    """Highest Sun altitude to observe at: -18 is astronomical night;
+    small telescopes can often work to -12 (nautical) or -6 (civil)."""

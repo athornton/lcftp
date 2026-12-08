@@ -13,7 +13,7 @@ from lcftp.planner.visibility import to_observer
 from lcftp_models.candidate import Candidate
 from lcftp_models.observatory import ObservatoryProfile
 from lcftp_models.plan import AvailabilityWindow, ObservationPlan
-from lcftp_models.site import FilterSpec, SiteLocation
+from lcftp_models.site import FilterSpec, ObservingConstraints, SiteLocation
 
 TUCSON = SiteLocation(
     latitude=32.23,
@@ -192,3 +192,27 @@ def test_many_targets_are_packed_without_overlap() -> None:
     assert len(items) > 10
     for prev, item in pairwise(items):
         assert item.not_before >= prev.not_after
+
+
+DAWN = AvailabilityWindow(
+    start=datetime(2026, 11, 10, 12, 30, tzinfo=UTC),
+    end=datetime(2026, 11, 10, 13, 10, tzinfo=UTC),
+)
+"""Morning twilight in Tucson: the Sun climbs from about -17 to -9 degrees."""
+
+
+def test_twilight_is_excluded_by_default() -> None:
+    items = plan_observations(
+        _profile(), DAWN, [_target(1, 130, 32)], {}, SETTINGS
+    )
+    assert items == []
+
+
+def test_sun_altitude_limit_allows_twilight() -> None:
+    profile = _profile().model_copy(
+        update={"constraints": ObservingConstraints(max_sun_altitude_deg=-6)}
+    )
+    items = plan_observations(
+        profile, DAWN, [_target(1, 130, 32)], {}, SETTINGS
+    )
+    assert [i.candidate.dia_object_id for i in items] == [1]

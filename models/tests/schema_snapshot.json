@@ -844,6 +844,13 @@
             "title": "Max Airmass",
             "type": "number"
           },
+          "max_sun_altitude_deg": {
+            "default": -18.0,
+            "maximum": 0,
+            "minimum": -90,
+            "title": "Max Sun Altitude Deg",
+            "type": "number"
+          },
           "min_altitude_deg": {
             "default": 30.0,
             "maximum": 90,
@@ -986,6 +993,13 @@
             "title": "Max Airmass",
             "type": "number"
           },
+          "max_sun_altitude_deg": {
+            "default": -18.0,
+            "maximum": 0,
+            "minimum": -90,
+            "title": "Max Sun Altitude Deg",
+            "type": "number"
+          },
           "min_altitude_deg": {
             "default": 30.0,
             "maximum": 90,
@@ -1112,6 +1126,13 @@
         "default": 2.0,
         "minimum": 1,
         "title": "Max Airmass",
+        "type": "number"
+      },
+      "max_sun_altitude_deg": {
+        "default": -18.0,
+        "maximum": 0,
+        "minimum": -90,
+        "title": "Max Sun Altitude Deg",
         "type": "number"
       },
       "min_altitude_deg": {

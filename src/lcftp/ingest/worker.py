@@ -48,37 +48,44 @@ async def _poll_one(
     now: datetime,
     report: IngestReport,
 ) -> None:
-    async with sessions() as session, session.begin():
-        store = SqlCandidateStore(session)
-        state = await store.get_state(broker.name)
-        if state.next_attempt and now < state.next_attempt:
-            report.skipped.append(broker.name)
-            return
-        if state.high_water_mark:
-            since = state.high_water_mark - settings.ingest_lookback
-        else:
-            since = now - settings.candidate_max_age
-        count = 0
-        newest = state.high_water_mark
-        try:
-            async with session.begin_nested():
-                async for candidate in broker.poll(since, mag_limit):
-                    await store.upsert(candidate)
-                    count += 1
-                    if newest is None or candidate.latest_alert_time > newest:
-                        newest = candidate.latest_alert_time
-        except Exception as e:
-            if not isinstance(e, BrokerUnavailableError):
-                logger.exception("Unexpected error polling %s", broker.name)
-            failures = state.consecutive_failures + 1
-            delay = min(settings.ingest_interval * 2**failures, MAX_BACKOFF)
-            logger.warning(
-                "Broker %s unavailable (%d in a row): %s",
-                broker.name,
-                failures,
-                e,
-            )
-            await store.save_state(
+    """Poll one broker, committing each candidate as it arrives.
+
+    A slow poll fills the cache progressively, and a poll that fails part
+    way keeps what it had already fetched. The high-water mark advances
+    only when the whole poll succeeds, so the next poll covers the rest.
+    """
+    async with sessions() as session:
+        state = await SqlCandidateStore(session).get_state(broker.name)
+    if state.next_attempt and now < state.next_attempt:
+        report.skipped.append(broker.name)
+        return
+    if state.high_water_mark:
+        since = state.high_water_mark - settings.ingest_lookback
+    else:
+        since = now - settings.candidate_max_age
+    count = 0
+    newest = state.high_water_mark
+    try:
+        async for candidate in broker.poll(since, mag_limit):
+            async with sessions() as session, session.begin():
+                await SqlCandidateStore(session).upsert(candidate)
+            count += 1
+            if newest is None or candidate.latest_alert_time > newest:
+                newest = candidate.latest_alert_time
+    except Exception as e:
+        if not isinstance(e, BrokerUnavailableError):
+            logger.exception("Unexpected error polling %s", broker.name)
+        failures = state.consecutive_failures + 1
+        delay = min(settings.ingest_interval * 2**failures, MAX_BACKOFF)
+        logger.warning(
+            "Broker %s unavailable (%d in a row, %d candidates kept): %s",
+            broker.name,
+            failures,
+            count,
+            e,
+        )
+        async with sessions() as session, session.begin():
+            await SqlCandidateStore(session).save_state(
                 state.model_copy(
                     update={
                         "consecutive_failures": failures,
@@ -86,9 +93,10 @@ async def _poll_one(
                     }
                 )
             )
-            report.failed.append(broker.name)
-            return
-        await store.save_state(
+        report.failed.append(broker.name)
+        return
+    async with sessions() as session, session.begin():
+        await SqlCandidateStore(session).save_state(
             BrokerState(
                 broker=broker.name,
                 high_water_mark=newest,
@@ -97,7 +105,7 @@ async def _poll_one(
                 next_attempt=None,
             )
         )
-        report.per_broker[broker.name] = count
+    report.per_broker[broker.name] = count
 
 
 async def run_ingest_once(
