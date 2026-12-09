@@ -43,7 +43,7 @@ def observable_mask(
     """Return a ``(n_targets, n_times)`` mask of when targets are observable.
 
     Observable means above the minimum altitude, below the maximum
-    airmass, far enough from the Moon, and during astronomical night.
+    airmass, far enough from the Moon, and with the Sun low enough.
     """
     observer = to_observer(site)
     checks = [
@@ -52,7 +52,9 @@ def observable_mask(
         MoonSeparationConstraint(
             min=constraints.min_moon_separation_deg * u.deg
         ),
-        AtNightConstraint.twilight_astronomical(),
+        AtNightConstraint(
+            max_solar_altitude=constraints.max_sun_altitude_deg * u.deg
+        ),
     ]
     mask = np.ones((len(coords), len(times)), dtype=bool)
     with warnings.catch_warnings():

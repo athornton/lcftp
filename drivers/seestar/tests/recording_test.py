@@ -125,7 +125,10 @@ def test_header_json_is_cards(tmp_path: Path) -> None:
 )
 def test_sun_altitude_matches_astropy(when: datetime) -> None:
     lat, lon = 40.0, -111.0
-    with iers.conf.set_temp("auto_download", False):
+    with (
+        iers.conf.set_temp("auto_download", False),
+        iers.conf.set_temp("auto_max_age", None),
+    ):
         site = EarthLocation(lat=lat * u.deg, lon=lon * u.deg, height=0 * u.m)
         t = Time(when)
         expected = get_sun(t).transform_to(AltAz(obstime=t, location=site))

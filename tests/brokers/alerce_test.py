@@ -7,6 +7,7 @@ from typing import Any, override
 
 import pytest
 import requests
+from alerce.exceptions import APIError
 
 from lcftp.brokers.alerce import (
     DETECTION_FIELDS,
@@ -472,3 +473,75 @@ async def test_newest_classifier_row_wins(
     else:
         assert found[1003].classification == expected[0]
         assert found[1003].score == pytest.approx(expected[1])
+
+
+class FlakyAlerce(StubAlerce):
+    """Answers the first ``failures`` object queries with an HTTP error."""
+
+    def __init__(self, failures: int, code: int = 429) -> None:
+        super().__init__()
+        self.failures = failures
+        self.code = code
+
+    @override
+    def query_objects(self, **kwargs: Any) -> list[dict[str, Any]]:
+        if self.failures > 0:
+            self.failures -= 1
+            self.calls.append(("query_objects", kwargs))
+            raise APIError(message="Too Many Requests", code=self.code)
+        return super().query_objects(**kwargs)
+
+
+@pytest.mark.parametrize("code", [429, 502, 503, 504])
+async def test_transient_http_errors_are_retried(code: int) -> None:
+    stub = FlakyAlerce(failures=2, code=code)
+    broker = AlerceBroker(stub, page_delay_s=0, retry_delay_s=0)
+    found = {c.dia_object_id async for c in broker.poll(SINCE, 30.0)}
+    assert found == _expected(30.0)
+
+
+async def test_persistent_rate_limit_is_unavailable() -> None:
+    stub = FlakyAlerce(failures=100)
+    broker = AlerceBroker(stub, page_delay_s=0, retries=3, retry_delay_s=0)
+    with pytest.raises(BrokerUnavailableError):
+        [c async for c in broker.poll(SINCE, 30.0)]
+    assert len(stub.calls) == 4
+
+
+async def test_other_http_errors_are_not_retried() -> None:
+    stub = FlakyAlerce(failures=1, code=500)
+    broker = AlerceBroker(stub, page_delay_s=0, retry_delay_s=0)
+    with pytest.raises(BrokerUnavailableError):
+        [c async for c in broker.poll(SINCE, 30.0)]
+    assert len(stub.calls) == 1
+
+
+def test_factory_reads_retry_config() -> None:
+    broker = create_broker({"retries": "7", "retry_delay_s": "0.5"})
+    assert broker.retries == 7
+    assert broker.retry_delay_s == 0.5
+
+
+async def test_retry_after_header_sets_the_delay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    response = requests.Response()
+    response.headers["Retry-After"] = "7"
+
+    class RetryAfterAlerce(FlakyAlerce):
+        @override
+        def query_objects(self, **kwargs: Any) -> list[dict[str, Any]]:
+            if self.failures > 0:
+                self.failures -= 1
+                raise APIError(code=429, response=response)
+            return StubAlerce.query_objects(self, **kwargs)
+
+    delays: list[float] = []
+
+    async def record(delay: float) -> None:
+        delays.append(delay)
+
+    monkeypatch.setattr("lcftp.brokers.alerce.asyncio.sleep", record)
+    broker = AlerceBroker(RetryAfterAlerce(failures=1), page_delay_s=0)
+    [c async for c in broker.poll(SINCE, 30.0)]
+    assert delays == [7.0]
